@@ -1,10 +1,11 @@
-"""Keynote 14.2 AppleScript conversion (.pptx -> .key & .pdf) and PNG QA sheet rendering."""
+"""Keynote 14.2 AppleScript conversion (.pptx -> .key & .pdf), PNG QA grids, and PDF audit."""
 
 from __future__ import annotations
 
 import subprocess
 from pathlib import Path
 from PIL import Image, ImageDraw
+import pdfplumber
 
 
 def convert_pptx_to_key_and_pdf(pptx_path: Path, key_path: Path, pdf_path: Path) -> None:
@@ -65,3 +66,100 @@ def render_qa_grids(pdf_path: Path, out_dir: Path, prefix: str, cols: int = 3, r
         grid.save(g_path)
         grids.append(g_path)
     return grids
+
+
+def audit_qa_pdf(
+    pdf_path: Path,
+    pptx_path: Path | None = None,
+    footer_y: float = 508.0,
+    left_limit: float = 32.0,
+    right_limit: float = 935.0,
+    min_chars: int = 15,
+    check_pic_hits: bool = True,
+) -> list[dict]:
+    """Programmatically check rendered QA PDF pages for stray markup, overflows, and overlaps."""
+    findings: list[dict] = []
+    slides = None
+    if pptx_path is not None:
+        from pptx import Presentation
+
+        slides = Presentation(str(pptx_path)).slides
+
+    with pdfplumber.open(str(pdf_path)) as pdf:
+        for idx, page in enumerate(pdf.pages, 1):
+            issues: list[str] = []
+            txt = page.extract_text() or ""
+            if "[[" in txt or "]]" in txt:
+                issues.append("stray_markup_brackets")
+            if "\ufffd" in txt:
+                issues.append("replacement_glyph")
+            if len(txt.strip()) < min_chars:
+                issues.append(f"short_text({len(txt.strip())})")
+
+            words = page.extract_words()
+            body = [w for w in words if w["top"] < footer_y]
+            if body:
+                if min(w["x0"] for w in body) < left_limit:
+                    issues.append(f"left_overflow({min(w['x0'] for w in body):.1f})")
+                if max(w["x1"] for w in body) > right_limit:
+                    issues.append(f"right_overflow({max(w['x1'] for w in body):.1f})")
+                if max(w["bottom"] for w in body) > footer_y - 3.0:
+                    issues.append(f"near_footer({max(w['bottom'] for w in body):.1f})")
+
+            # Word-pair intersection check (ignores short 1-2 char math tokens)
+            long_words = [w for w in body if len(w["text"]) > 2]
+            for i, a in enumerate(long_words):
+                for b in long_words[i + 1:]:
+                    ix = min(a["x1"], b["x1"]) - max(a["x0"], b["x0"])
+                    iy = min(a["bottom"], b["bottom"]) - max(a["top"], b["top"])
+                    if ix > 3.0 and iy > 3.0:
+                        issues.append(f"word_overlap({a['text']!r}/{b['text']!r})")
+                        break
+
+            if slides is not None and idx - 1 < len(slides):
+                emu = 12700.0
+                sh_list = [
+                    s for s in slides[idx - 1].shapes
+                    if s.left is not None and s.top is not None and s.width is not None and s.height is not None
+                ]
+                rects = [
+                    (s.left / emu, s.top / emu, (s.left + s.width) / emu, (s.top + s.height) / emu)
+                    for s in sh_list
+                    if s.shape_type == 1 and s.width / emu > 40 and s.height / emu > 25
+                ]
+                pics = [
+                    (s.left / emu, s.top / emu, (s.left + s.width) / emu, (s.top + s.height) / emu)
+                    for s in sh_list
+                    if s.shape_type == 13
+                ]
+                tbls = [
+                    (s.left / emu, s.top / emu, (s.left + s.width) / emu, (s.top + s.height) / emu)
+                    for s in sh_list
+                    if s.has_table
+                ]
+                non_title = [w for w in body if w["top"] >= 75]
+                for rx0, ry0, rx1, ry1 in rects:
+                    in_card = [
+                        w for w in non_title
+                        if rx0 - 2 <= w["x0"] and w["x1"] <= rx1 + 4 and ry0 - 2 <= w["top"] <= ry1 + 2
+                    ]
+                    if in_card and max(w["bottom"] for w in in_card) > ry1 + 1.5:
+                        issues.append(f"card_overflow(y={max(w['bottom'] for w in in_card):.1f}>{ry1:.1f})")
+                for px0, py0, px1, py1 in pics:
+                    if px0 < left_limit or px1 > right_limit or py1 > footer_y - 1.0:
+                        issues.append(f"pic_overflow([{px0:.1f}..{px1:.1f}],y1={py1:.1f})")
+                    if check_pic_hits:
+                        hits = [
+                            w for w in non_title
+                            if w["x1"] > px0 + 3 and w["x0"] < px1 - 3 and w["bottom"] > py0 + 3 and w["top"] < py1 - 3
+                        ]
+                        if hits:
+                            issues.append(f"pic_text_hit({hits[0]['text']!r})")
+                for tx0, ty0, tx1, ty1 in tbls:
+                    if tx0 < left_limit or tx1 > right_limit or ty1 > footer_y - 1.0:
+                        issues.append(f"table_overflow([{tx0:.1f}..{tx1:.1f}],y1={ty1:.1f})")
+
+            if issues:
+                findings.append({"page": idx, "issues": issues})
+    return findings
+

@@ -50,8 +50,17 @@ def m_bar(body: str) -> str:
     return f'<m:bar><m:barPr><m:pos m:val="top"/></m:barPr><m:e>{body}</m:e></m:bar>'
 
 
+def m_acc(body: str, chr_val: str = "⃗") -> str:
+    """Accent mark above an expression (e.g. vector arrow or hat)."""
+    return f'<m:acc><m:accPr><m:chr m:val="{escape(chr_val)}"/></m:accPr><m:e>{body}</m:e></m:acc>'
+
+
 def m_vec(body: str) -> str:
-    return f'<m:acc><m:accPr><m:chr m:val="⃗"/></m:accPr><m:e>{body}</m:e></m:acc>'
+    return m_acc(body, "⃗")
+
+
+def m_hat(body: str) -> str:
+    return m_acc(body, "\u0302")
 
 
 def m_delim(body: str, beg: str = "(", end: str = ")") -> str:

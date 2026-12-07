@@ -88,9 +88,12 @@ Notes from building `slides-translate` to convert English ML lecture PDFs (960×
 
 - **Why `.pptx` first**:
   - Keynote fails to import PDFs directly via AppleScript (`ERROR -1700`), so building `.pptx` first and opening it in Keynote 14.2 (`open` → `save ... in .key` → `export ... as PDF`) is the reliable path to native `.key` files.
-- **Programmatic QA**:
-  - Exporting a QA PDF from Keynote and inspecting it via `pdfplumber` checks every slide for stray `[[`/`]]` tags, edge/footer overflows (`x1 > 945` or `bottom > 508`), empty/short pages, and overlapping text lines (noting that `pdfplumber` often reports sub/superscripts inside OMML equations as separate overlapping lines).
+- **Programmatic QA (`audit_qa_pdf` in `keynote_export.py`)**:
+  - Exporting a QA PDF from Keynote and inspecting it via `pdfplumber` checks every slide for stray `[[`/`]]` tags, Unicode replacement glyphs (`\ufffd`), edge/footer overflows (`x1 > 935` or `bottom > 508`), empty/short pages, overlapping body words (`len > 2`), and (when given the source `.pptx`) card text overflows, picture/table boundary overflows, and text-over-image collisions (`check_pic_hits=True`; pass `check_pic_hits=False` for translated decks with overlaid figure labels).
   - `render_qa_grids()` calls `pdftoppm -png -r 120` and builds 3×3 PNG contact sheets for final visual review.
+- **Reusable authoring & regex bracket pitfall (`deck_helpers.py`, `omml.py`)**:
+  - Generalizing `m_vec` into `m_acc(body, chr_val)` + `m_hat(body)` lets authored decks emit native Keynote/PowerPoint hat accents (`ŷ`, `b̂`) inside `<a14:m><m:oMath>`.
+  - When parsing inline markup like `[[C:INDEX['car']=663]]` or `[[C:z = [0,6; 1,1]]]`, a naive `[^\]]+` character class cuts off at the first `]` inside code spans and leaks stray `]]`. Matching with `r"\[\[(R|B|K|C|I|SUB|SUP|VEC):((?:(?!\[\[).)*?)\]\](?!\])"` keeps inner/trailing single `]` characters intact.
 
 ---
 
